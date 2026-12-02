@@ -185,6 +185,7 @@ dialog ul{padding-left:18px;margin:0}dialog li{margin:3px 0}
   <li><b>Colours:</b> red = 1, blue = 0, grey = floating, orange = conflict. The Problems panel lists shorts, floating pins and missing resistors — click one to find it.</li>
   <li><b>Damage</b> only happens while running: a burnt part keeps smoking until you fix the cause, then works again. Too much voltage burns parts too.</li>
   <li><b>Sensors:</b> right-click a sensor and move its sliders. Click PIR, IR, touch, tilt, magnet and RFID parts to trigger them.</li>
+  <li><b>Breadboards:</b> drop a part so its legs land on holes and it is plugged in — holes in the same numbered column (a–e or f–j) are connected, the + and − rails run along the edges, and a stripboard connects each whole row. Drag a breadboard by its edge and everything on it moves with it.</li>
   <li><b>Push buttons on the keyboard:</b> right-click a push button, choose ⌨ Key and press any key — then hold that key to push the button.</li>
   <li><b>Keypad and IR remote:</b> hold the mouse on a key. <b>Rotary encoder:</b> click the left or right edge of the knob to turn it one click, the middle to press it.</li>
   <li><b>Power supply:</b> right-click to set 1.8–24 V, click to switch the output. A short makes it current-limit.</li>
@@ -208,7 +209,7 @@ try { Object.assign(look, JSON.parse(localStorage.getItem('circrzuit.look')) || 
 const col = v => !look.levels ? INK : v === 1 ? HI : v === 0 ? LO : v === 'X' ? XC : FL;
 const JUMPER = ['#d32f2f','#212121','#1565c0','#2e7d32','#f9a825','#ef6c00','#6a1b9a','#00838f'];
 const JOYR = 16;
-const REALDEF = /^(SERVO|STEPPER|RGBLED|KEYPAD|NEOPIXEL|TRAFFIC|IRREMOTE|ENCODER|TMP36|ADXL335|TEMT6000|MQ3|PH|TURB|UNO|ESP32|PI5|LCDI2C|LCD2004|OLED|TM1637|ST7735|ILI9341|PSU|BAT9|SEG7|MATRIX|74HC|HCSR04|DHT|PIR|IR|SOIL|MQ2|LDR|SOUND|FLAME|RAIN|TOUCH|TILT|HALL|VIB|JOY|WATER|BMP280)/;
+const REALDEF = /^(BB830|BB400|BB170|STRIP|SERVO|STEPPER|RGBLED|KEYPAD|NEOPIXEL|TRAFFIC|IRREMOTE|ENCODER|TMP36|ADXL335|TEMT6000|MQ3|PH|TURB|UNO|ESP32|PI5|LCDI2C|LCD2004|OLED|TM1637|ST7735|ILI9341|PSU|BAT9|SEG7|MATRIX|74HC|HCSR04|DHT|PIR|IR|SOIL|MQ2|LDR|SOUND|FLAME|RAIN|TOUCH|TILT|HALL|VIB|JOY|WATER|BMP280)/;
 const bit = p => p.val === 1 ? 1 : 0;
 const shown = v => v === null ? 'Z (floating)' : v === 'X' ? 'X (conflict)' : String(v);
 const DIR = {t:[0,-1], r:[1,0], b:[0,1], l:[-1,0]};
@@ -2349,6 +2350,60 @@ const CLASSES = {INPUT:Input, OUTPUT:Output, CLOCK:Clock, DFF:DFlipFlop, VCC:Rai
   ...Object.fromEntries(Object.keys(LB).map(k => [k, LBlock])),
   PBUZZER:Buzzer, OLED:Oled, PI5:Pi5, BAT9:Battery, PSU:Psu, LCD2004:Lcd2004, TM1637:Tm1637, ST7735:Tft, ILI9341:Tft, ...Object.fromEntries(Object.keys(SENS).map(k => [k, Sensor]))};
 
+// ---- Breadboards: holes are pins; a part whose pin sits on a hole is plugged in ----
+const BBT = {BB830:{cols:63, rails:true}, BB400:{cols:30, rails:true}, BB170:{cols:17}, STRIP:{cols:25, strip:true}};
+const BBCOL = {white:'#f3f3ee', red:'#e0564c', blue:'#3f7fd4', green:'#43a047', yellow:'#f2c94c', black:'#2d2d2d'};
+const ROWS = 'abcdefghij';
+class Breadboard extends Part {
+  constructor(x, y, t){
+    const T = BBT[t], L = 30, W = L + T.cols * 10 + 20, H = T.strip ? 130 : T.rails ? 190 : 150;   // every hole on the 10-unit grid
+    super(x, y, t, W, H); Object.assign(this, {T, holes:true, groups:[], color:'white'});
+    const col = c => L + c * 10, add = (name, px, py) => this.pin(name, 't', px, py);
+    if (T.strip){ for (let r = 0; r < 10; r++){ const g = []; for (let c = 0; c < T.cols; c++) g.push(add(ROWS[r] + (c + 1), col(c), 20 + r * 10)); this.groups.push({pins:g, row:true}); } return; }
+    const y0 = T.rails ? 40 : 20, y1 = y0 + 70;
+    for (let c = 0; c < T.cols; c++){
+      this.groups.push({pins:[...'abcde'].map((r, i) => add(c + 1 + r, col(c), y0 + i * 10))});
+      this.groups.push({pins:[...'fghij'].map((r, i) => add(c + 1 + r, col(c), y1 + i * 10))});
+    }
+    if (T.rails) for (const [name, py] of [['T+', 10], ['T-', 20], ['B+', 170], ['B-', 180]]){
+      const g = []; for (let i = 0, k = 0; i < Math.floor(T.cols / 6) * 6; i++) if (i % 6 !== 5) g.push(add(`${name}${++k}`, col(i + 1), py));
+      this.groups.push({pins:g, rail:name});
+    }
+  }
+  fixedLinks(){ const out = []; for (const g of this.groups) for (let i = 1; i < g.pins.length; i++) out.push([g.pins[0], g.pins[i]]); return out; }
+  get palette(){ return this.t === 'STRIP' ? null : BBCOL; }
+  get defColor(){ return 'white'; }
+  plugged(c){ const at = new Set(this.pins.map(q => q.x + ',' + q.y)); return c.parts.filter(p => !p.holes && p.pins.some(q => at.has(q.x + ',' + q.y))); }
+  draw(g, icon){
+    g.save(); g.translate(this.x, this.y);
+    if (this.r){ g.translate(...[[0, 0], [this.bh, 0], [this.bw, this.bh], [0, this.bw]][this.r]); g.rotate(this.r * Math.PI / 2); }
+    const real = this.realNow && !PRINT, W = this.bw, H = this.bh, T = this.T, strip = T.strip;
+    const base = strip ? '#c9a36b' : real ? BBCOL[this.color] || BBCOL.white : '#fff', dark = this.color === 'black' || this.color === 'blue' || this.color === 'red' || this.color === 'green';
+    RR(g, 0, 0, W, H, strip ? 2 : 6); g.fillStyle = base; g.fill(); g.lineWidth = 1.2; g.strokeStyle = real ? 'rgba(0,0,0,.25)' : INK; g.stroke();
+    const ink = real && dark ? '#f2f2f2' : '#555';
+    if (strip){                                          // copper strips along every row
+      for (const gr of this.groups){ const p = gr.pins, y = p[0].by; g.fillStyle = real ? '#b9732e' : '#eee'; g.fillRect(p[0].bx - 5, y - 4, p[p.length - 1].bx - p[0].bx + 10, 8); }
+    } else {
+      const ch = T.rails ? 95 : 75; g.fillStyle = real ? 'rgba(0,0,0,.08)' : '#f2f2f2'; g.fillRect(4, ch - 4, W - 8, 8);   // centre channel
+      if (T.rails) for (const [y, c] of [[4, '#d33'], [26, '#36c'], [164, '#d33'], [186, '#36c']]){ g.strokeStyle = c; g.lineWidth = 1.2; g.beginPath(); g.moveTo(24, y); g.lineTo(W - 14, y); g.stroke(); }
+      if (!real) for (const gr of this.groups){ const p = gr.pins, a = p[0], b = p[p.length - 1]; g.strokeStyle = '#d6d6d6'; g.lineWidth = 3; g.beginPath(); g.moveTo(a.bx, a.by); g.lineTo(b.bx, b.by); g.stroke(); }
+    }
+    if (!icon && !TINY){                                 // row letters and column numbers
+      g.fillStyle = ink; g.font = '600 6px "Segoe UI",Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      const rows = strip ? this.groups.map(gr => gr.pins[0]) : this.groups.slice(0, 2).flatMap(gr => gr.pins);
+      for (const q of rows){ g.fillText(q.name.replace(/\d+/g, ''), 18, q.by); if (!strip) g.fillText(q.name.replace(/\d+/g, ''), W - 10, q.by); }
+      const top = strip ? 10 : T.rails ? 31 : 11;
+      for (let c = 0; c < T.cols; c++) if (c === 0 || (c + 1) % 5 === 0) g.fillText(String(c + 1), 30 + c * 10, top);
+      if (T.rails){ g.font = '700 8px "Segoe UI",Arial'; for (const [s, y, c] of [['+', 10, '#d33'], ['−', 20, '#36c'], ['+', 170, '#d33'], ['−', 180, '#36c']]){ g.fillStyle = c; g.fillText(s, 10, y); } }
+    }
+    const by = {hole:[], 1:[], 0:[]};                   // holes, coloured by the level of their strip
+    for (const gr of this.groups){ const v = icon || !look.levels || PRINT ? null : gr.pins[0].val, k = v === 1 || v === 0 ? v : 'hole'; by[k].push(...gr.pins); }
+    for (const [k, pins] of Object.entries(by)){ if (!pins.length) continue; g.beginPath(); for (const q of pins) g.rect(q.bx - 2, q.by - 2, 4, 4); g.fillStyle = k === 'hole' ? (real ? (dark ? 'rgba(0,0,0,.55)' : '#6b6b6b') : '#9a9a9a') : k === '1' ? HI : LO; g.fill(); }
+    g.restore();
+    if (this.label && !icon && !TINY){ g.fillStyle = INK; g.font = '600 11px "Segoe UI",system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(this.label, this.x, this.y - 8); }
+  }
+}
+
 // ---- More parts: servo, stepper, RGB LED, keypad, NeoPixel, traffic light, IR remote + sensors ----
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 class ServoM extends Part {
@@ -2470,8 +2525,8 @@ Object.assign(SREAL, {
   PH(g){ module(g, 80, 60, '#1c5aa6'); g.fillStyle = '#c8b27a'; g.fillRect(8, 8, 14, 30); g.fillStyle = '#1b1b1b'; g.fillRect(30, 12, 20, 14); potBox(g, 56, 12); this.txt(g, 'PH-4502C', 40, 33, 4.5, '#fff'); this.pinNames(g, '#fff'); },
   TURB(g){ module(g, 60, 70, '#1b1b1b'); RR(g, 18, 6, 24, 30, 5); g.fillStyle = `rgba(${140 + this.ntu / 30},${120 + this.ntu / 40},80,.85)`; g.fill(); this.txt(g, 'TURB', 30, 44, 5, '#fff'); this.pinNames(g, '#fff'); },
 });
-Object.assign(CLASSES, {SERVO:ServoM, STEPPER:StepperM, RGBLED:RgbLed, KEYPAD:Keypad, NEOPIXEL:NeoPixel, TRAFFIC:Traffic, IRREMOTE:IrRemote, ...Object.fromEntries(['ENCODER','TMP36','ADXL335','TEMT6000','MQ3','PH','TURB'].map(k => [k, Sensor]))});
-Object.assign(NAMES, {SERVO:'Servo motor (SG90)', STEPPER:'Stepper motor 28BYJ-48 + ULN2003', RGBLED:'RGB LED (common cathode)', KEYPAD:'4×4 keypad', NEOPIXEL:'NeoPixel strip (8× WS2812)', TRAFFIC:'Traffic light module',
+Object.assign(CLASSES, {BB830:Breadboard, BB400:Breadboard, BB170:Breadboard, STRIP:Breadboard, SERVO:ServoM, STEPPER:StepperM, RGBLED:RgbLed, KEYPAD:Keypad, NEOPIXEL:NeoPixel, TRAFFIC:Traffic, IRREMOTE:IrRemote, ...Object.fromEntries(['ENCODER','TMP36','ADXL335','TEMT6000','MQ3','PH','TURB'].map(k => [k, Sensor]))});
+Object.assign(NAMES, {BB830:'Full breadboard (830 holes)', BB400:'Half breadboard (400 holes)', BB170:'Mini breadboard (170 holes)', STRIP:'Stripboard (Veroboard)', SERVO:'Servo motor (SG90)', STEPPER:'Stepper motor 28BYJ-48 + ULN2003', RGBLED:'RGB LED (common cathode)', KEYPAD:'4×4 keypad', NEOPIXEL:'NeoPixel strip (8× WS2812)', TRAFFIC:'Traffic light module',
   IRREMOTE:'IR receiver + remote', ENCODER:'Rotary encoder (KY-040)', TMP36:'TMP36 temperature', ADXL335:'ADXL335 accelerometer', TEMT6000:'TEMT6000 light', MQ3:'MQ-3 alcohol', PH:'pH sensor', TURB:'Turbidity sensor'});
 function partLibs(env, b, r){                        // Servo, Stepper, Keypad, Adafruit_NeoPixel, IRremote
   const pinOf = n => { const p = b.gpio(n); if (!p) throw new Error(`pin ${n} doesn't exist on the ${nameOf(b.t)}`); return p; };
@@ -2616,7 +2671,7 @@ class Circuit {
   constructor(){ this.parts = []; this.wires = []; this.problems = []; this.drv = new Map(); this.time = 0; this.dt = 0; }
   add(p){ this.parts.push(p); return p; }
   remove(part){ this.parts = this.parts.filter(p => p !== part); this.wires = this.wires.filter(w => w.a.pin?.part !== part && w.b.pin?.part !== part); }
-  partAt(x, y){ return [...this.parts].reverse().find(p => p.contains(x, y)); }
+  partAt(x, y){ const ps = [...this.parts].reverse(); return ps.find(p => !p.holes && p.contains(x, y)) || ps.find(p => p.contains(x, y)); }   // parts sit on top of breadboards
   get allPins(){ return this.parts.flatMap(p => p.pins); }
   topology(){                                        // which pins and wires touch: wire ends, branches onto wires, free ends on pins
     const uf = new UF(), pins = this.allPins;
@@ -2628,6 +2683,9 @@ class Circuit {
       for (const p of pins) if (p.x === e.x && p.y === e.y){ uf.union(w, p); hit = true; }
       if (!hit) this.dangling.push(e);
     }
+    const holes = new Map();                         // breadboards: each strip is one net, and a part's pin on a hole is plugged in
+    for (const p of this.parts) if (p.holes){ for (const [a, b] of p.fixedLinks()) uf.union(a, b); for (const q of p.pins) holes.set(q.x + ',' + q.y, q); }
+    if (holes.size) for (const p of this.parts) if (!p.holes) for (const q of p.pins){ const h = holes.get(q.x + ',' + q.y); if (h) uf.union(q, h); }
     return uf;
   }
   nets(links){                                       // final nets: geometry plus closed switches; cached until either changes
@@ -2791,7 +2849,7 @@ class Circuit {
 
 const $ = id => document.getElementById(id);
 const PREFIX = {SWITCH:'SW', SPDT:'SW', BUTTON:'SW', BAT:'BT', OSC:'OSC', RESISTOR:'R', DIODE:'D', LED:'LED', BUZZER:'BZ', MOTOR:'M', NPN:'Q', PNP:'Q', RELAY:'K', SEG7:'DS', MATRIX:'DS', LCDI2C:'LCD', UNO:'UNO', ESP32:'ESP', PBUZZER:'BZ', OLED:'OLED', PI5:'PI', MQ135:'GAS', MQ7:'GAS', PULSE:'HR', LINE:'LT', REED:'SW', NTC:'TH', FSR:'FS', UV:'UV', RC522:'RF', RTC:'RTC', BAT9:'BT', PSU:'PS', LCD2004:'LCD', TM1637:'DS', ST7735:'TFT', ILI9341:'TFT', SOUND:'MIC', FLAME:'FL', RAIN:'RN', TOUCH:'TP', TILT:'SW', HALL:'H', VIB:'VS', JOY:'JS', WATER:'WL', BMP280:'U', DS18B20:'TS', POT:'RV', LDR:'LDR', DHT11:'DHT', DHT22:'DHT', HCSR04:'US', PIR:'PIR', IR:'IR', SOIL:'SM', MQ2:'GAS', LM35:'TS'};
-Object.assign(PREFIX, {SERVO:'M', STEPPER:'M', RGBLED:'LED', KEYPAD:'KP', NEOPIXEL:'LED', TRAFFIC:'TL', IRREMOTE:'IR', ENCODER:'ENC', TMP36:'TS', ADXL335:'U', TEMT6000:'LS', MQ3:'GAS', PH:'PH', TURB:'TB'});
+Object.assign(PREFIX, {BB830:'BB', BB400:'BB', BB170:'BB', STRIP:'SB', SERVO:'M', STEPPER:'M', RGBLED:'LED', KEYPAD:'KP', NEOPIXEL:'LED', TRAFFIC:'TL', IRREMOTE:'IR', ENCODER:'ENC', TMP36:'TS', ADXL335:'U', TEMT6000:'LS', MQ3:'GAS', PH:'PH', TURB:'TB'});
 function designator(t, used){
   if (t === 'VCC' || t === 'GND') return '';
   if (t === 'INPUT') return [...'ABCDEFGHIJKLMNOP'].find(l => !used.has(l)) || '';
@@ -2825,7 +2883,19 @@ class Editor {
     this.view = {s, x:Wv / 2 - (x0 + x1) / 2 * s, y:H / 2 - (y0 + y1) / 2 * s};
   }
   focus(x, y){ this.view.x = this.cv.clientWidth / 2 - x * this.view.s; this.view.y = this.cv.clientHeight / 2 - y * this.view.s; }
-  pinAt(w){ let best = null, d = (9 / this.view.s) ** 2; for (const q of this.c.allPins){ const e = (q.x - w.x) ** 2 + (q.y - w.y) ** 2; if (e < d){ d = e; best = q; } } return best; }
+  pinAt(w){
+    let best = null, d = (9 / this.view.s) ** 2;
+    for (const p of this.c.parts) if (!p.holes) for (const q of p.pins){ const e = (q.x - w.x) ** 2 + (q.y - w.y) ** 2; if (e < d){ d = e; best = q; } }
+    if (best || this.c.parts.some(p => !p.holes && p.contains(w.x, w.y))) return best;      // a part on a breadboard is picked, not the hole under it
+    d = (5 / this.view.s) ** 2;
+    for (const p of this.c.parts) if (p.holes) for (const q of p.pins){ const e = (q.x - w.x) ** 2 + (q.y - w.y) ** 2; if (e < d){ d = e; best = q; } }
+    return best;
+  }
+  carry(board){                                      // a breadboard moves with everything plugged into it
+    const parts = new Set([board, ...board.plugged(this.c)]), pins = new Set([...parts].flatMap(p => p.pins)), on = e => e.pin ? pins.has(e.pin) : false;
+    const wires = this.c.wires.filter(w => on(w.a) && on(w.b));
+    return {parts:[...parts].map(p => [p, p.x, p.y]), wires:wires.map(w => [w, w.bends.map(b => ({...b})), w.a.pin ? null : {...w.a}, w.b.pin ? null : {...w.b}])};
+  }
   wireAt(w){
     const t = 6 / this.view.s;
     for (const wire of this.c.wires) for (let k = 1; k < (wire.path || []).length; k++){
@@ -2850,7 +2920,7 @@ class Editor {
   nudge(dx, dy){                                     // arrow keys: move the selection, or pan when nothing is selected
     const ps = this.sel?.many ? [...this.sel.parts] : this.sel?.part ? [this.sel.part] : [];
     if (!ps.length){ this.view.x -= dx * 4; this.view.y -= dy * 4; return; }
-    this.change(() => { if (this.sel?.many) this.moveGroup(this.groupOrig(), dx, dy); else ps.forEach(p => { p.x += dx; p.y += dy; }); }, true);
+    this.change(() => { if (this.sel?.many) this.moveGroup(this.groupOrig(), dx, dy); else if (ps[0].holes) this.moveGroup(this.carry(ps[0]), dx, dy); else ps.forEach(p => { p.x += dx; p.y += dy; }); }, true);
   }
   save(){ clearTimeout(this.saveT); this.saveT = setTimeout(() => this.flush(), 250); }
   flush(){ clearTimeout(this.saveT); this.saveT = 0; try { localStorage.setItem('circrzuit2', JSON.stringify(this.c)); } catch(e){} }
@@ -2948,6 +3018,7 @@ class Editor {
     const part = this.c.partAt(w.x, w.y);
     if (part && this.sel?.many && this.sel.parts.has(part)){ this.act = {k:'group', s, w0:w, part, before:JSON.stringify(this.c), orig:this.groupOrig()}; return; }
     if (part?.t === 'JOY' && part.knob(w)){ part.pushed = 1; this.act = {k:'stick', part, s, o:part.local(w)}; status(`${part.label}: drag the knob to tilt it, hold still to press it`); return; }
+    if (part?.holes){ this.act = {k:'group', s, w0:w, part, before:JSON.stringify(this.c), orig:this.carry(part)}; return; }
     if (part){ part.press(w); this.act = {k:'drag', part, dx:w.x - part.x, dy:w.y - part.y, s, before:JSON.stringify(this.c)}; return; }
     const wire = this.wireAt(w);
     if (wire){ this.act = {k:'wire', from:this.nodeOn(wire, w), s, w}; return; }
@@ -3035,6 +3106,12 @@ class Editor {
     g.setTransform(r * v.s, 0, 0, r * v.s, r * v.x, r * v.y); g.lineCap = g.lineJoin = 'round';
     TINY = v.s < .45;
     const art = this.wireArt(c);
+    for (const p of c.parts) if (p.holes && seen(p.x, p.y, p.x + p.w, p.y + p.h)){      // breadboards first: wires and parts lie on top
+      p.draw(g);
+      if (this.sel?.part === p || this.sel?.parts?.has(p)){ g.strokeStyle = SEL; g.lineWidth = 1.2 / v.s; g.setLineDash([4 / v.s, 3 / v.s]); g.strokeRect(p.x - 6, p.y - 6, p.w + 12, p.h + 12); g.setLineDash([]); }
+      const q = this.hover?.part === p ? this.hover : this.act?.hover?.part === p ? this.act.hover : null;
+      if (q){ g.beginPath(); g.arc(q.x, q.y, 5, 0, 7); g.fillStyle = 'rgba(255,255,255,.6)'; g.fill(); g.strokeStyle = SEL; g.lineWidth = 1.5; g.stroke(); }
+    }
     const pulse = .45 + .3 * Math.sin(performance.now() / 120);
     for (const w of c.wires){
       const bb = art.box.get(w); if (bb && !seen(...bb)) continue;
@@ -3053,7 +3130,7 @@ class Editor {
     const a = this.act;
     if (a?.k === 'wire' && a.moved){ const p = endOf(a.from), q = a.hover || this.snapW(a.w); g.setLineDash([6, 5]); g.strokeStyle = SEL; this.poly([p, {x:snap((p.x + q.x) / 2), y:p.y}, {x:snap((p.x + q.x) / 2), y:q.y}, q], []); g.setLineDash([]); }
     for (const p of c.parts){
-      if (!seen(p.x, p.y, p.x + p.w, p.y + p.h) && this.sel?.part !== p) continue;
+      if (p.holes || (!seen(p.x, p.y, p.x + p.w, p.y + p.h) && this.sel?.part !== p)) continue;
       p.draw(g);
       if (this.sel?.many && this.sel.parts.has(p)){ g.strokeStyle = SEL; g.lineWidth = 1.2 / v.s; g.setLineDash([4 / v.s, 3 / v.s]); g.strokeRect(p.x - 5, p.y - 5, p.w + 10, p.h + 10); g.setLineDash([]); }
       if (this.sel?.part === p){ g.strokeStyle = SEL; g.lineWidth = 1.2; g.setLineDash([3, 3]); g.strokeRect(p.x - 6, p.y - 6, p.w + 12, p.h + 12); g.setLineDash([]); }
@@ -3148,7 +3225,7 @@ class Editor {
 const esc = s => String(s).replace(/[&<>"']/g, '');
 function netlist(c){
   const groups = new Map(), boards = c.parts.filter(p => p instanceof Board);
-  for (const p of c.parts) for (const q of p.pins) if (q.c && q.n){ if (!groups.has(q.n)) groups.set(q.n, []); groups.get(q.n).push(q); }
+  for (const p of c.parts) if (!p.holes) for (const q of p.pins) if (q.c && q.n){ if (!groups.has(q.n)) groups.set(q.n, []); groups.get(q.n).push(q); }
   const byName = new Map(), loose = [];
   for (const pins of groups.values()){
     const f = fn => pins.find(fn), bp = f(q => q.part instanceof Board && /^(5V|3V3|VIN)$/.test(q.name)), sup = f(q => q.name === '+' && (q.part instanceof Psu || q.part instanceof Battery)), io = f(q => q.part instanceof Board && !/^(GND|5V|3V3|VIN|IOREF|AREF|RESET|EN)$/.test(q.name));
@@ -3185,9 +3262,10 @@ function renderSheet(cv, Wpx, c, maxS = 2){
     g.setTransform(sc, 0, 0, sc, (m - B.x) * sc, (m - B.y) * sc); g.lineCap = g.lineJoin = 'round';
     ed.g = g; ed.c = c;
     const art = ed.wireArt(c);
+    for (const p of c.parts) if (p.holes) p.draw(g);
     g.strokeStyle = INK; g.lineWidth = 2; for (const w of c.wires) ed.poly(w.path, art.hops.get(w));
     g.fillStyle = INK; for (const [x, y] of art.dots){ g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); }
-    for (const p of c.parts) p.draw(g);
+    for (const p of c.parts) if (!p.holes) p.draw(g);
   } finally { ed.g = og; ed.c = oc; look.view = saved[0]; look.levels = saved[1]; PRINT = false; g.setTransform(1, 0, 0, 1, 0, 0); }
 }
 const sheetName = c => ((c.meta?.title || 'circuit').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '') || 'circuit').toLowerCase();
@@ -3259,7 +3337,7 @@ const REAL = {AND:['74HC08 quad AND',4], OR:['74HC32 quad OR',4], NOT:['74HC04 h
   NTC:['KY-013 NTC thermistor module'], FSR:['FSR402 force sensor + 10 kΩ divider'], UV:['GUVA-S12SD UV sensor module'], HX711:['HX711 amplifier + load cell'],
   RC522:['RC522 RFID reader (3.3 V) + card/tag'], RTC:['DS3231 real-time clock module + CR2032 battery'], BMP280:['GY-BMP280 pressure/temperature module (3.3 V)'], DS18B20:['DS18B20 1-Wire temperature sensor + 4.7 kΩ resistor']};
 for (const t in DIP) REAL[t] = [`${t} ${DIP[t].d} (DIP-${DIP[t].n.length}) + 100 nF decoupling capacitor`];
-Object.assign(REAL, {SERVO:['SG90 9 g micro servo (4.8–6 V)'], STEPPER:['28BYJ-48 5 V stepper motor + ULN2003 driver board'], RGBLED:['5 mm RGB LED, common cathode + 3 × 220 Ω resistors'],
+Object.assign(REAL, {BB830:['Full-size solderless breadboard, 830 tie points'], BB400:['Half-size solderless breadboard, 400 tie points'], BB170:['Mini solderless breadboard, 170 tie points'], STRIP:['Stripboard (Veroboard), 25 × 10 holes'], SERVO:['SG90 9 g micro servo (4.8–6 V)'], STEPPER:['28BYJ-48 5 V stepper motor + ULN2003 driver board'], RGBLED:['5 mm RGB LED, common cathode + 3 × 220 Ω resistors'],
   KEYPAD:['4×4 membrane matrix keypad'], NEOPIXEL:['WS2812B NeoPixel stick, 8 LEDs (5 V)'], TRAFFIC:['Traffic-light LED module (built-in resistors)'], IRREMOTE:['VS1838B IR receiver module + NEC remote (21 keys)'],
   ENCODER:['KY-040 rotary encoder module'], TMP36:['TMP36 analog temperature sensor (TO-92)'], ADXL335:['GY-61 ADXL335 3-axis analog accelerometer'], TEMT6000:['TEMT6000 ambient light sensor module'],
   MQ3:['MQ-3 alcohol sensor module'], PH:['PH-4502C pH sensor module + electrode'], TURB:['Analog turbidity sensor module']});
@@ -3333,6 +3411,8 @@ const EXAMPLES = {
     wires:[{a:[0,'CLK'],b:[1,'CLK']},{a:[1,'Q\''],b:[1,'D']},{a:[1,'Q\''],b:[2,'CLK']},{a:[2,'Q\''],b:[2,'D']},{a:[2,'Q\''],b:[3,'CLK']},{a:[3,'Q\''],b:[3,'D']},{a:[3,'Q\''],b:[4,'CLK']},{a:[4,'Q\''],b:[4,'D']},{a:[4,'Q\''],b:[5,'CLK']},{a:[5,'Q\''],b:[5,'D']},{a:[5,'Q\''],b:[6,'CLK']},{a:[6,'Q\''],b:[6,'D']},{a:[6,'Q\''],b:[7,'CLK']},{a:[7,'Q\''],b:[7,'D']},{a:[7,'Q\''],b:[8,'CLK']},{a:[8,'Q\''],b:[8,'D']},{a:[1,'Q'],b:[9,'A']},{a:[2,'Q'],b:[10,'A']},{a:[3,'Q'],b:[11,'A']},{a:[4,'Q'],b:[12,'A']},{a:[5,'Q'],b:[13,'A']},{a:[6,'Q'],b:[14,'A']},{a:[7,'Q'],b:[15,'A']},{a:[8,'Q'],b:[16,'A']}]},
   '7-segment display (logic gates)':{parts:[{t:'INPUT',x:20,y:80,l:'D3'},{t:'INPUT',x:20,y:140,l:'D2'},{t:'NOT',x:100,y:180},{t:'INPUT',x:20,y:260,l:'D1'},{t:'NOT',x:100,y:300},{t:'INPUT',x:20,y:380,l:'D0'},{t:'NOT',x:100,y:420},{t:'NOR3',x:360,y:100,l:'=0/1'},{t:'AND3',x:360,y:160,l:'=5'},{t:'AND3',x:360,y:220,l:'=6'},{t:'AND3',x:360,y:280,l:'=4'},{t:'AND',x:360,y:340,l:'=2/3'},{t:'AND3',x:360,y:400,l:'=7'},{t:'NOR3',x:360,y:460,l:'=0/1'},{t:'AND',x:360,y:630,l:'=0/2/8'},{t:'AND',x:360,y:690,l:'=2/6'},{t:'NAND3',x:360,y:750,l:'c'},{t:'AND',x:460,y:90,l:'=1'},{t:'NOR',x:660,y:170,l:'b'},{t:'NOR',x:660,y:270,l:'a'},{t:'NOR3',x:660,y:340,l:'f'},{t:'NOR',x:660,y:410,l:'g'},{t:'NOR3',x:660,y:580,l:'d'},{t:'OR',x:660,y:640,l:'e'},{t:'SEG7',x:800,y:470,l:'DS1'},{t:'GND',x:820,y:620}],
     wires:[{a:[0,'Y'],b:{x:200,y:100}},{a:[1,'Y'],b:{x:220,y:160}},{a:[2,'A'],b:{x:90,y:160},bends:[[90,200]]},{a:[2,'Y'],b:{x:240,y:200}},{a:[3,'Y'],b:{x:260,y:280}},{a:[4,'A'],b:{x:90,y:280},bends:[[90,320]]},{a:[4,'Y'],b:{x:280,y:320}},{a:[5,'Y'],b:{x:300,y:400}},{a:[6,'A'],b:{x:90,y:400},bends:[[90,440]]},{a:[6,'Y'],b:{x:320,y:440}},{a:[7,'Y'],b:[17,'B']},{a:[17,'A'],b:{x:300,y:80},bends:[[450,80]]},{a:[8,'Y'],b:[18,'A']},{a:[9,'Y'],b:[18,'B'],bends:[[440,240],[440,200]]},{a:[10,'Y'],b:[19,'B']},{a:[11,'Y'],b:[20,'B']},{a:[12,'Y'],b:[21,'A']},{a:[13,'Y'],b:[21,'B'],bends:[[440,480],[440,440]]},{a:[14,'Y'],b:[23,'A']},{a:[15,'Y'],b:[23,'B'],bends:[[440,710],[440,670]]},{a:[19,'A'],b:{x:560,y:280}},{a:[20,'A'],b:{x:560,y:350}},{a:[20,'C'],b:{x:600,y:370}},{a:[22,'A'],b:{x:560,y:590}},{a:[22,'B'],b:{x:580,y:600}},{a:[22,'C'],b:{x:600,y:610}},{a:[17,'Y'],b:{x:560,y:110}},{a:{x:560,y:110},b:{x:560,y:590}},{a:{x:580,y:300},b:{x:580,y:600}},{a:{x:600,y:370},b:{x:600,y:420}},{a:{x:600,y:420},b:{x:600,y:610}},{a:[24,'COM2'],b:[25,'GND']},{a:[18,'Y'],b:[24,'b']},{a:[19,'Y'],b:[24,'a']},{a:[20,'Y'],b:[24,'f']},{a:[21,'Y'],b:[24,'g']},{a:[22,'Y'],b:[24,'d']},{a:[23,'Y'],b:[24,'e']},{a:[16,'Y'],b:[24,'c'],bends:[[890,770],[890,590],[850,590]]},{a:[7,'A'],b:{x:200,y:110}},{a:[7,'B'],b:{x:220,y:120}},{a:[7,'C'],b:{x:260,y:130}},{a:[8,'A'],b:{x:220,y:170}},{a:[8,'B'],b:{x:280,y:180}},{a:[8,'C'],b:{x:300,y:190}},{a:[9,'A'],b:{x:220,y:230}},{a:[9,'B'],b:{x:260,y:240}},{a:[9,'C'],b:{x:320,y:250}},{a:[10,'A'],b:{x:220,y:290}},{a:[10,'B'],b:{x:280,y:300}},{a:[10,'C'],b:{x:320,y:310}},{a:[11,'A'],b:{x:240,y:350}},{a:[11,'B'],b:{x:260,y:370}},{a:[12,'A'],b:{x:220,y:410}},{a:[12,'B'],b:{x:260,y:420}},{a:[12,'C'],b:{x:300,y:430}},{a:[13,'A'],b:{x:200,y:470}},{a:[13,'B'],b:{x:220,y:480}},{a:[13,'C'],b:{x:260,y:490}},{a:[14,'A'],b:{x:240,y:640}},{a:[14,'B'],b:{x:320,y:660}},{a:[15,'A'],b:{x:260,y:700}},{a:[15,'B'],b:{x:320,y:720}},{a:[16,'A'],b:{x:240,y:760}},{a:[16,'B'],b:{x:260,y:770}},{a:[16,'C'],b:{x:320,y:780}},{a:{x:200,y:100},b:{x:200,y:470}},{a:{x:220,y:120},b:{x:220,y:480}},{a:{x:240,y:200},b:{x:240,y:760}},{a:{x:260,y:130},b:{x:260,y:770}},{a:{x:280,y:180},b:{x:280,y:320}},{a:{x:300,y:80},b:{x:300,y:430}},{a:{x:320,y:250},b:{x:320,y:780}}]},
+  "Arduino Uno: breadboard LED":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"// Blink an LED built on a breadboard.\n// Pin 8 -> resistor -> LED -> GND rail. Parts plugged into the same\n// numbered column (a-e or f-j) are connected; the rails run along the edges.\nconst LED_PIN = 8;\n\nvoid setup() {\n  pinMode(LED_PIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_PIN, HIGH);\n  delay(500);\n  digitalWrite(LED_PIN, LOW);\n  delay(500);\n}\n"},{t:'BB400',x:100,y:-120,l:'BB1'},{t:'RESISTOR',x:170,y:-70,l:'R1'},{t:'LED',x:230,y:-70,l:'LED1'}],
+    wires:[{a:[0,'D8'],b:[1,'5e']},{a:[1,'17e'],b:[1,'B-14']},{a:[0,'GND'],b:[1,'B-6']}]},
   "Arduino Uno: servo sweep":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"#include <Servo.h>\n\nServo myServo;   // SG90: orange = signal, red = 5 V, brown = GND\n\nvoid setup() {\n  myServo.attach(9);          // signal wire on pin 9\n  Serial.begin(9600);\n}\n\nvoid loop() {\n  for (int angle = 0; angle <= 180; angle += 5) {\n    myServo.write(angle);     // 0 to 180 degrees\n    delay(30);\n  }\n  Serial.println(\"Reached 180 degrees\");\n  for (int angle = 180; angle >= 0; angle -= 5) {\n    myServo.write(angle);\n    delay(30);\n  }\n  Serial.println(\"Back to 0 degrees\");\n}\n"},{t:'SERVO',x:420,y:20,l:'M1'}],
     wires:[{a:[1,'SIG'],b:[0,'D9']},{a:[1,'GND'],b:[0,'GND']},{a:[1,'V+'],b:[0,'5V'],bends:[[460,380],[220,380]]}]},
   "Arduino Uno: 4\u00d74 keypad":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"#include <Keypad.h>\n\nconst byte ROWS = 4;\nconst byte COLS = 4;\nchar keys[ROWS][COLS] = {\n  {'1', '2', '3', 'A'},\n  {'4', '5', '6', 'B'},\n  {'7', '8', '9', 'C'},\n  {'*', '0', '#', 'D'}\n};\nbyte rowPins[ROWS] = {9, 8, 7, 6};   // R1 to R4\nbyte colPins[COLS] = {5, 4, 3, 2};   // C1 to C4\n\nKeypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);\nString code = \"\";\n\nvoid setup() {\n  Serial.begin(9600);\n  Serial.println(\"Type the code 1234 and press #\");\n}\n\nvoid loop() {\n  char key = keypad.getKey();\n  if (key) {\n    Serial.print(\"Key: \");\n    Serial.println(key);\n    if (key == '#') {\n      Serial.println(code == \"1234\" ? \"Unlocked!\" : \"Wrong code\");\n      code = \"\";\n    } else if (key == '*') {\n      code = \"\";\n      Serial.println(\"Cleared\");\n    } else {\n      code += key;\n    }\n  }\n}\n"},{t:'KEYPAD',x:430,y:-90,l:'KP1'}],
@@ -3351,12 +3431,13 @@ const EXAMPLES = {
     wires:[{a:[1,'R'],b:[0,'D4']},{a:[1,'Y'],b:[0,'D3']},{a:[1,'G'],b:[0,'D2']},{a:[1,'GND'],b:[0,'GND']}]}};
 
 const EXGROUPS = [
-  ['Arduino Uno examples', ['Arduino Uno: blink an LED', 'Arduino Uno: I2C LCD', 'Arduino Uno: OLED display', 'Arduino Uno: ultrasonic distance', 'Arduino Uno: DHT11 temperature', 'Arduino Uno: passive buzzer melody', 'Arduino Uno: TM1637 clock', 'Arduino Uno: RFID reader', 'Arduino Uno: servo sweep', 'Arduino Uno: stepper motor', 'Arduino Uno: 4×4 keypad', 'Arduino Uno: IR remote', 'Arduino Uno: rotary encoder', 'Arduino Uno: RGB LED colours', 'Arduino Uno: traffic light']],
+  ['Arduino Uno examples', ['Arduino Uno: blink an LED', 'Arduino Uno: I2C LCD', 'Arduino Uno: OLED display', 'Arduino Uno: ultrasonic distance', 'Arduino Uno: DHT11 temperature', 'Arduino Uno: passive buzzer melody', 'Arduino Uno: TM1637 clock', 'Arduino Uno: RFID reader', 'Arduino Uno: breadboard LED', 'Arduino Uno: servo sweep', 'Arduino Uno: stepper motor', 'Arduino Uno: 4×4 keypad', 'Arduino Uno: IR remote', 'Arduino Uno: rotary encoder', 'Arduino Uno: RGB LED colours', 'Arduino Uno: traffic light']],
   ['ESP32 examples', ['ESP32: button and LED', 'ESP32: PIR motion sensor', 'ESP32: potentiometer (analogRead)', 'ESP32: colour TFT display', 'ESP32: BMP280 weather sensor', 'ESP32: MPU-6050 tilt sensor', 'ESP32: NeoPixel rainbow']],
   ['Raspberry Pi 5 examples', ['Raspberry Pi 5: blink an LED', 'Raspberry Pi 5: button and LED']],
   ['Logic gate examples', ['Half adder (logic gates)', 'Full adder (logic block)', 'SR latch (NOR)', '3-bit counter (flip-flops)', '4-bit counter (flip-flops)', '8-bit counter (flip-flops)', '4-bit counter (CTR4)', '7-segment display (logic gates)', '74HC08 chip (real pinout)']],
   ['Electronics examples', ['LED with switch and resistor', 'Transistor motor driver', 'Damage demo: LED with no resistor', 'Damage demo: 12 V on the 5V pin']]];
-const EXHINT = {'Arduino Uno: servo sweep':'The servo sweeps from 0° to 180° and back. Try myServo.write(90) to centre it.',
+const EXHINT = {'Arduino Uno: breadboard LED':'R1 and LED1 are plugged into the breadboard: holes in the same numbered column (a–e) are connected. Drag a part so its legs land on holes to plug it in.',
+'Arduino Uno: servo sweep':'The servo sweeps from 0° to 180° and back. Try myServo.write(90) to centre it.',
   'Arduino Uno: stepper motor':'The Stepper library drives IN1–IN4 through the ULN2003; the four red LEDs show the coil pattern.',
   'Arduino Uno: 4×4 keypad':'Hold the mouse on a key to press it. Type 1234 then # to unlock.',
   'Arduino Uno: IR remote':'Click a button on the remote — the Serial Monitor shows its NEC command. CH+ / CH- switch the on-board LED.',
@@ -3630,6 +3711,7 @@ const I = p => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strok
 const TRAY = [
   ['Boards', ['UNO','ESP32','PI5']],
   ['Power', ['PSU','BAT','BAT9','VCC','GND']],
+  ['Breadboards', ['BB830','BB400','BB170','STRIP']],
   ['Components', ['SWITCH','SPDT','BUTTON','KEYPAD','OSC','RESISTOR','DIODE','LED','RGBLED','TRAFFIC','BUZZER','PBUZZER','MOTOR','SERVO','STEPPER','NPN','PNP','RELAY']],
   ['Displays', ['LCDI2C','LCD2004','OLED','TM1637','ST7735','ILI9341','SEG7','MATRIX','NEOPIXEL']],
   ['Sensors', ['POT','ENCODER','LDR','TEMT6000','DHT11','DHT22','HCSR04','PIR','IR','SOIL','MQ2','MQ3','MQ135','MQ7','LM35','TMP36','NTC','SOUND','FLAME','RAIN','WATER','TOUCH','TILT','VIB','HALL','REED','LINE','FSR','UV','PULSE','JOY','PH','TURB']],
@@ -3642,7 +3724,7 @@ const TRAYN = {UNO:'Arduino Uno', ESP32:'ESP32', PI5:'Raspberry Pi', PSU:'Power 
   RAIN:'Rain', WATER:'Water level', TOUCH:'Touch', TILT:'Tilt', VIB:'Vibration', HALL:'Hall', REED:'Reed', LINE:'Line tracker', FSR:'Force', UV:'UV', PULSE:'Pulse', JOY:'Joystick',
   MPU6050:'MPU-6050', ACS712:'Current', HX711:'Load cell', RC522:'RFID', RTC:'Clock (RTC)', AND3:'AND ×3 in', OR3:'OR ×3 in', NAND3:'NAND ×3 in', NOR3:'NOR ×3 in',
   JKFF:'JK flip-flop', TFF:'T flip-flop', MUX2:'MUX 2:1', MUX4:'MUX 4:1', DEC24:'Decoder', CMP:'Comparator', CNT4:'Counter',
-  SERVO:'Servo SG90', STEPPER:'Stepper motor', RGBLED:'RGB LED', KEYPAD:'Keypad 4×4', NEOPIXEL:'NeoPixel ×8', TRAFFIC:'Traffic light', IRREMOTE:'IR remote', ENCODER:'Rotary encoder',
+  BB830:'Full 830', BB400:'Half 400', BB170:'Mini 170', STRIP:'Stripboard', SERVO:'Servo SG90', STEPPER:'Stepper motor', RGBLED:'RGB LED', KEYPAD:'Keypad 4×4', NEOPIXEL:'NeoPixel ×8', TRAFFIC:'Traffic light', IRREMOTE:'IR remote', ENCODER:'Rotary encoder',
   TMP36:'TMP36 temp', ADXL335:'ADXL335 accel', TEMT6000:'Light TEMT6000', MQ3:'Alcohol MQ-3', PH:'pH sensor', TURB:'Turbidity'};
 const KW = {UNO:'arduino microcontroller mcu board atmega328', ESP32:'wifi bluetooth microcontroller mcu board', PI5:'raspberry pi python linux computer board gpiozero',
   PSU:'power supply bench voltage adjustable', BAT:'battery power cell', BAT9:'battery power', VCC:'power supply rail 5v positive', GND:'ground 0v negative',
@@ -3661,6 +3743,8 @@ const KW = {UNO:'arduino microcontroller mcu board atmega328', ESP32:'wifi bluet
   XOR:'logic gate exclusive', XNOR:'logic gate equivalence', BUF:'logic gate buffer', AND3:'logic gate', OR3:'logic gate', NAND3:'logic gate', NOR3:'logic gate', DFF:'flip-flop memory register latch logic',
   JKFF:'flip-flop memory logic', TFF:'flip-flop toggle logic', SRL:'latch memory logic', DLAT:'latch memory logic', MUX2:'multiplexer selector logic', MUX4:'multiplexer selector logic',
   DEC24:'decoder logic', HA:'adder sum carry logic', FA:'adder sum carry logic', CMP:'comparator logic', CNT4:'counter binary logic',
+  BB830:'breadboard solderless prototyping protoboard full size 830 tie points', BB400:'breadboard solderless prototyping protoboard half size 400 tie points',
+  BB170:'breadboard solderless prototyping mini small 170 tie points', STRIP:'stripboard veroboard perfboard pcb prototyping copper strips solder',
   SERVO:'motor angle sg90 arm robot pwm actuator', STEPPER:'motor 28byj-48 uln2003 driver steps actuator', RGBLED:'colour color light diode pwm', KEYPAD:'keyboard membrane matrix password keys 4x4 input',
   NEOPIXEL:'ws2812 ws2812b led strip addressable rgb colour color light', TRAFFIC:'led red yellow green light signal', IRREMOTE:'infrared remote control receiver vs1838b nec tv',
   ENCODER:'rotary knob ky-040 quadrature dial', TMP36:'temperature analog', ADXL335:'accelerometer tilt gy-61 analog motion', TEMT6000:'light lux ambient brightness analog',
