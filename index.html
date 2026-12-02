@@ -186,6 +186,7 @@ dialog ul{padding-left:18px;margin:0}dialog li{margin:3px 0}
   <li><b>Damage</b> only happens while running: a burnt part keeps smoking until you fix the cause, then works again. Too much voltage burns parts too.</li>
   <li><b>Sensors:</b> right-click a sensor and move its sliders. Click PIR, IR, touch, tilt, magnet and RFID parts to trigger them.</li>
   <li><b>Breadboards:</b> drop a part so its legs land on holes and it is plugged in — holes in the same numbered column (a–e or f–j) are connected, the + and − rails run along the edges, and a stripboard connects each whole row. Drag a breadboard by its edge and everything on it moves with it.</li>
+  <li><b>Instruments:</b> wire the <b>multimeter</b>'s COM and V jacks across what you want to measure — click it to change mode (volts, AC volts, ohms, continuity beep, hertz). The <b>function generator</b> drives OUT/GND with a square, sine, triangle or sawtooth wave — right-click to set frequency, amplitude, offset and duty, click it to switch the output. The <b>oscilloscope</b> draws CH1 and CH2 against GND — right-click for time/div and volts/div, click to freeze the picture.</li>
   <li><b>Push buttons on the keyboard:</b> right-click a push button, choose ⌨ Key and press any key — then hold that key to push the button.</li>
   <li><b>Keypad and IR remote:</b> hold the mouse on a key. <b>Rotary encoder:</b> click the left or right edge of the knob to turn it one click, the middle to press it.</li>
   <li><b>Power supply:</b> right-click to set 1.8–24 V, click to switch the output. A short makes it current-limit.</li>
@@ -209,7 +210,7 @@ try { Object.assign(look, JSON.parse(localStorage.getItem('circrzuit.look')) || 
 const col = v => !look.levels ? INK : v === 1 ? HI : v === 0 ? LO : v === 'X' ? XC : FL;
 const JUMPER = ['#d32f2f','#212121','#1565c0','#2e7d32','#f9a825','#ef6c00','#6a1b9a','#00838f'];
 const JOYR = 16;
-const REALDEF = /^(BB830|BB400|BB170|STRIP|SERVO|STEPPER|RGBLED|KEYPAD|NEOPIXEL|TRAFFIC|IRREMOTE|ENCODER|TMP36|ADXL335|TEMT6000|MQ3|PH|TURB|UNO|ESP32|PI5|LCDI2C|LCD2004|OLED|TM1637|ST7735|ILI9341|PSU|BAT9|SEG7|MATRIX|74HC|HCSR04|DHT|PIR|IR|SOIL|MQ2|LDR|SOUND|FLAME|RAIN|TOUCH|TILT|HALL|VIB|JOY|WATER|BMP280)/;
+const REALDEF = /^(DMM|FGEN|SCOPE|BB830|BB400|BB170|STRIP|SERVO|STEPPER|RGBLED|KEYPAD|NEOPIXEL|TRAFFIC|IRREMOTE|ENCODER|TMP36|ADXL335|TEMT6000|MQ3|PH|TURB|UNO|ESP32|PI5|LCDI2C|LCD2004|OLED|TM1637|ST7735|ILI9341|PSU|BAT9|SEG7|MATRIX|74HC|HCSR04|DHT|PIR|IR|SOIL|MQ2|LDR|SOUND|FLAME|RAIN|TOUCH|TILT|HALL|VIB|JOY|WATER|BMP280)/;
 const bit = p => p.val === 1 ? 1 : 0;
 const shown = v => v === null ? 'Z (floating)' : v === 'X' ? 'X (conflict)' : String(v);
 const DIR = {t:[0,-1], r:[1,0], b:[0,1], l:[-1,0]};
@@ -2594,6 +2595,118 @@ function partLibs(env, b, r){                        // Servo, Stepper, Keypad, 
   return env;
 }
 
+// ---- Test instruments: multimeter, function generator, oscilloscope ----
+const lcdTxt = (g, s, x, y, size, c, align = 'right') => { g.fillStyle = c; g.font = `600 ${size}px Consolas,"Courier New",monospace`; g.textAlign = align; g.textBaseline = 'middle'; g.fillText(s, x, y); };
+const PWMHZ = {UNO:490, ESP32:1000, PI5:100};
+const genOf = pin => (ed.c.drv?.get(pin.n) || []).find(q => q.part instanceof FuncGen && q.name === 'OUT')?.part;
+const sig = pin => {                                 // what drives a net, as a waveform the instruments can read
+  if (!pin || pin.val === null || pin.val === undefined) return null;
+  const g = genOf(pin); if (g && g.on && !g.burnt) return {gen:g, hz:g.hz, wave:g.wave, lo:g.off - g.vpp / 2, hi:g.off + g.vpp / 2, duty:g.duty / 100};
+  if (pin.freq || (pin.duty !== undefined && pin.val === 1)){ const drv = (ed.c.drv?.get(pin.n) || [])[0]; return {hz:pin.freq || PWMHZ[drv?.part.t] || 490, wave:'square', lo:0, hi:pin.volt || 5, duty:pin.duty ?? .5}; }
+  return {dc:pin.av ?? 0};
+};
+const shape = (w, p, d) => w === 'sine' ? Math.sin(2 * Math.PI * p) : w === 'triangle' ? (p < .5 ? 4 * p - 1 : 3 - 4 * p) : w === 'sawtooth' ? 2 * p - 1 : p < d ? 1 : -1;
+const fmtHz = f => f >= 1e6 ? (f / 1e6).toFixed(3) + ' MHz' : f >= 1e3 ? (f / 1e3).toFixed(3) + ' kHz' : f >= 100 ? f.toFixed(1) + ' Hz' : f.toFixed(2) + ' Hz';
+const DMMODES = ['V⎓', 'V~', 'Ω', '•))', 'Hz'];
+class Multimeter extends Part {
+  constructor(x, y, t){ super(x, y, t, 100, 150); this.mode = 0; this.pin('COM', 'b', 30, 150); this.pin('V', 'b', 70, 150); }
+  tap(){ this.mode = (this.mode + 1) % DMMODES.length; status(`${this.label}: ${['DC volts', 'AC volts', 'resistance', 'continuity', 'frequency'][this.mode]}`, 1500); }
+  get same(){ const a = this.P('V'), b = this.P('COM'); return a.n && a.n === b.n; }
+  reading(){
+    const a = this.P('V'), b = this.P('COM'), sa = sig(a), sb = sig(b), dc = s => !s ? 0 : s.dc !== undefined ? s.dc : s.wave === 'square' && !s.gen ? s.hi * s.duty : s.gen && s.wave === 'square' ? s.lo + (s.hi - s.lo) * s.duty : (s.lo + s.hi) / 2;
+    switch (this.mode){
+      case 0: { if (!a.c || !b.c) return [' 0.00', 'V⎓']; const v = dc(sa) - dc(sb); return [(Math.abs(v) < 100 ? v.toFixed(2) : v.toFixed(1)).padStart(6), 'V⎓']; }
+      case 1: { const s = sa && sa.hz ? sa : null; if (!s || !b.c) return [' 0.00', 'V~']; const A = s.hi - s.lo, rms = s.wave === 'sine' ? A / 2 / Math.SQRT2 : s.wave === 'square' ? A * Math.sqrt(s.duty * (1 - s.duty)) : A / 2 / Math.sqrt(3); return [rms.toFixed(2).padStart(6), 'V~']; }
+      case 2: { if (!a.c || !b.c) return ['  O.L', 'Ω']; if (this.same) return ['  0.0', 'Ω']; const r = ed.c.parts.find(p => p instanceof Resistor && new Set(p.pins.map(q => q.n)).has(a.n) && new Set(p.pins.map(q => q.n)).has(b.n)); if (!r) return ['  O.L', 'Ω'];
+        const v = r.value; return v >= 1e6 ? [(v / 1e6).toFixed(2), 'MΩ'] : v >= 1e3 ? [(v / 1e3).toFixed(2), 'kΩ'] : [v.toFixed(1), 'Ω']; }
+      case 3: return a.c && b.c && this.same ? ['  0.0', '•))'] : ['  O.L', '•))'];
+      default: { const s = sa?.hz ? sa : null; return s ? [s.hz >= 1e3 ? (s.hz / 1e3).toFixed(3) : s.hz.toFixed(2), s.hz >= 1e3 ? 'kHz' : 'Hz'] : ['  0.00', 'Hz']; }
+    }
+  }
+  tone(){ return this.mode === 3 && this.P('V').c && this.P('COM').c && this.same ? 2400 : 0; }
+  save(){ return {...super.save(), ix:{mode:this.mode}}; }
+  face(g, real){
+    const [txt, unit] = PRINT ? ['', ''] : this.reading();
+    RR(g, 10, 12, 80, 34, 3); g.fillStyle = real ? '#b9c7a8' : '#fff'; g.fill(); if (!real){ g.lineWidth = 1.2; g.strokeStyle = INK; g.stroke(); }
+    lcdTxt(g, txt, 66, 31, 15, '#1b1b1b'); lcdTxt(g, unit, 86, 33, 7, '#1b1b1b');
+    const cx = 50, cy = 92, R = 22; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.fillStyle = real ? '#2b2b2b' : '#fff'; g.fill(); g.lineWidth = 1.2; g.strokeStyle = real ? '#111' : INK; g.stroke();
+    DMMODES.forEach((m, i) => { const a = -Math.PI / 2 + (i - 2) * .62, x = cx + Math.cos(a) * (R + 9), y = cy + Math.sin(a) * (R + 9); this.txt(g, m, x, y, 6, i === this.mode ? (real ? '#111' : HI) : real ? '#333' : '#777'); });
+    const a = -Math.PI / 2 + (this.mode - 2) * .62; g.strokeStyle = real ? '#eee' : INK; g.lineWidth = 2.5; this.line(g, cx, cy, cx + Math.cos(a) * (R - 4), cy + Math.sin(a) * (R - 4)); g.lineWidth = 2;
+    for (const [n, x, c] of [['COM', 30, '#111'], ['VΩHz', 70, '#d32f2f']]){ dot(g, x, 134, 5.5, c); dot(g, x, 134, 2.5, '#555'); this.txt(g, n, x, 124, 5, real ? '#333' : '#555'); }
+  }
+  body(g){ g.beginPath(); g.rect(2, 2, 96, 140); g.fill(); g.stroke(); this.face(g, false); }
+  real(g){ RR(g, 0, 0, 100, 142, 10); g.fillStyle = '#f2b705'; g.fill(); RR(g, 5, 5, 90, 132, 7); g.fillStyle = '#3a3a3a'; g.fill(); this.face(g, true); }
+}
+const WAVES = ['square', 'sine', 'triangle', 'sawtooth'];
+class FuncGen extends Part {
+  constructor(x, y, t){ super(x, y, t, 180, 100); Object.assign(this, {on:1, keepOn:true, wave:'square', hz:1, vpp:5, off:2.5, duty:50, ph:0}); this.pin('OUT', 'b', 70, 100); this.pin('GND', 'b', 110, 100); this.fragile = 3000; }
+  get slow(){ return this.hz <= 15; }
+  get av(){ return this.off + this.vpp / 2 * shape(this.wave, this.ph, this.duty / 100); }
+  tick(dt){ this.ph = (this.ph + dt * this.hz / 1000) % 1; }
+  tap(){ this.on ^= 1; status(`${this.label}: output ${this.on ? 'ON' : 'OFF'}`, 1500); }
+  out(){ if (!this.on || this.burnt) return null; const hi = this.off + this.vpp / 2, d = this.duty / 100;
+    if (this.slow){ const v = this.av; return [v >= this.off ? 1 : 0, Math.max(0, hi), undefined, undefined, +v.toFixed(3)]; }
+    const mean = this.wave === 'square' ? this.off - this.vpp / 2 + this.vpp * d : this.off; return [1, Math.max(0, hi), this.wave === 'square' ? d : Math.max(0, Math.min(1, mean / (hi || 1))), this.hz, mean]; }
+  update(){ const k = JSON.stringify(this.out()); if (k === this.ok) return false; this.ok = k; return true; }
+  drives(){ const o = this.out(); return o ? [[this.P('OUT'), ...o], [this.P('GND'), 0, 0]] : []; }
+  save(){ return {...super.save(), ix:{wave:this.wave, hz:this.hz, vpp:this.vpp, off:this.off, duty:this.duty, on:this.on}}; }
+  face(g, real){
+    RR(g, 10, 10, 112, 44, 3); g.fillStyle = real ? '#123' : '#fff'; g.fill(); if (!real){ g.lineWidth = 1.2; g.strokeStyle = INK; g.stroke(); }
+    const fg = real ? (this.on ? '#7fdcff' : '#3a5a6a') : INK;
+    lcdTxt(g, fmtHz(this.hz), 116, 24, 10, fg); lcdTxt(g, `${this.vpp.toFixed(1)} Vpp  ${this.off >= 0 ? '+' : ''}${this.off.toFixed(1)} V`, 116, 42, 6.5, fg);
+    g.strokeStyle = fg; g.lineWidth = 1.3; g.beginPath(); for (let i = 0; i <= 30; i++){ const p = i / 30, y = 33 - 7 * shape(this.wave, (p * 2) % 1, this.duty / 100); i ? g.lineTo(16 + i, y) : g.moveTo(16, y); } g.stroke(); g.lineWidth = 2;
+    WAVES.forEach((w, i) => { RR(g, 130 + (i % 2) * 22, 12 + Math.floor(i / 2) * 20, 18, 14, 3); g.fillStyle = w === this.wave ? (real ? '#4fc3f7' : '#bcdcf4') : real ? '#555' : '#fff'; g.fill(); if (!real){ g.lineWidth = 1; g.strokeStyle = '#888'; g.stroke(); } this.txt(g, {square:'⊓', sine:'∿', triangle:'∧', sawtooth:'⩘'}[w], 139 + (i % 2) * 22, 19 + Math.floor(i / 2) * 20, 8, real ? '#fff' : INK); });
+    dot(g, 160, 66, 6, this.on ? (real ? '#3ddc84' : HI) : real ? '#444' : '#ddd'); this.txt(g, 'OUTPUT', 160, 78, 5, real ? '#ccc' : '#555');
+    for (const [n, x, c] of [['OUT', 70, '#d32f2f'], ['GND', 110, '#111']]){ dot(g, x, 76, 7, '#b8b8b8'); dot(g, x, 76, 4, c); this.txt(g, n, x, 89, 5.5, real ? '#ddd' : '#555'); }
+  }
+  body(g){ g.beginPath(); g.rect(2, 2, 176, 92); g.fill(); g.stroke(); this.face(g, false); }
+  real(g){ RR(g, 0, 0, 180, 94, 6); g.fillStyle = '#3d4248'; g.fill(); this.txt(g, 'FUNCTION GENERATOR', 66, 64, 5.5, '#aab'); this.face(g, true); }
+}
+const TDIV = [.1, .2, .5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000], VDIV = [.5, 1, 2, 5];
+class Scope extends Part {
+  constructor(x, y, t){ super(x, y, t, 240, 170); Object.assign(this, {tdiv:100, vdiv:1, hold:false, tm:0, hist:[]}); this.pin('CH1', 'b', 60, 170); this.pin('CH2', 'b', 100, 170); this.pin('GND', 'b', 140, 170); }
+  level(pin){ const g = this.P('GND'); if (!pin.c || pin.val === null || pin.val === undefined) return NaN; return (pin.av ?? 0) - (g.c && g.val !== null ? g.av || 0 : 0); }
+  tick(dt){ if (this.hold) return; this.tm += dt; this.hist.push([this.tm, this.level(this.P('CH1')), this.level(this.P('CH2'))]); while (this.hist.length > 2 && this.tm - this.hist[0][0] > 12000) this.hist.shift(); }
+  tap(){ this.hold = !this.hold; status(`${this.label}: ${this.hold ? 'STOP — the picture is frozen' : 'RUN'}`, 1500); }
+  save(){ return {...super.save(), ix:{tdiv:this.tdiv, vdiv:this.vdiv}}; }
+  trace(g, ch, X0, Y0, W, H, c){                     // draw one channel in the screen box
+    const pin = this.P('CH' + ch), win = this.tdiv * 10, py = H / 8, zero = Y0 + H - py, Y = v => zero - v / this.vdiv * py, s = sig(pin);
+    g.save(); g.beginPath(); g.rect(X0, Y0, W, H); g.clip(); g.strokeStyle = c; g.lineWidth = 1.4; g.beginPath();
+    let info = '';
+    if (s && s.hz){                                   // fast or generated signal: draw it from its settings, locked to its own phase
+      const per = 1000 / s.hz, cycles = win / per, f = p => s.lo + (s.hi - s.lo) * (shape(s.wave, p, s.duty) + 1) / 2;
+      if (cycles > 150){ g.fillStyle = c; g.globalAlpha = .45; g.fillRect(X0, Y(s.hi), W, Y(s.lo) - Y(s.hi)); g.globalAlpha = 1; }
+      else { const n = Math.min(4000, Math.max(200, Math.ceil(cycles * 40))); for (let i = 0; i <= n; i++){ const tm = i / n * win, p = (tm / per + (s.gen && s.gen.slow ? s.gen.ph - win / per % 1 : 0)) % 1, v = s.wave === 'square' ? (((p % 1) + 1) % 1 < s.duty ? s.hi : s.lo) : f(((p % 1) + 1) % 1), x = X0 + i / n * W; i ? g.lineTo(x, Y(v)) : g.moveTo(x, Y(v)); } g.stroke(); }
+      info = `${fmtHz(s.hz)}  ${(s.hi - s.lo).toFixed(2)} Vpp`;
+    } else {                                          // slow signal: the recorded samples, newest at the right
+      const t1 = this.tm, t0 = t1 - win; let first = true, last = null, lo = Infinity, hi = -Infinity;
+      for (const h of this.hist){ if (h[0] < t0 - 100) continue; const v = h[ch]; if (Number.isNaN(v)){ first = true; continue; } const x = X0 + (h[0] - t0) / win * W; lo = Math.min(lo, v); hi = Math.max(hi, v);
+        if (first){ g.moveTo(x, Y(v)); first = false; } else { g.lineTo(x, Y(last)); g.lineTo(x, Y(v)); } last = v; }
+      g.stroke(); info = hi >= lo ? `${(hi - lo).toFixed(2)} Vpp  ${last?.toFixed(2)} V` : 'no signal';
+    }
+    g.restore(); return info;
+  }
+  screen(g, real){
+    const X0 = 10, Y0 = 10, W = 160, H = 120;
+    g.fillStyle = real ? '#0b1a12' : '#fff'; g.fillRect(X0, Y0, W, H); g.strokeStyle = real ? 'rgba(120,200,150,.25)' : '#ddd'; g.lineWidth = .6;
+    for (let i = 1; i < 10; i++) this.line(g, X0 + i * W / 10, Y0, X0 + i * W / 10, Y0 + H); for (let i = 1; i < 8; i++) this.line(g, X0, Y0 + i * H / 8, X0 + W, Y0 + i * H / 8);
+    g.lineWidth = 1.2; g.strokeStyle = real ? 'rgba(120,200,150,.5)' : '#aaa'; this.line(g, X0, Y0 + H - H / 8, X0 + 4, Y0 + H - H / 8); g.lineWidth = 2;
+    let i1 = '', i2 = ''; if (!PRINT){ i1 = this.trace(g, 1, X0, Y0, W, H, real ? '#ffd54f' : '#c49000'); i2 = this.trace(g, 2, X0, Y0, W, H, real ? '#4dd0e1' : '#00838f'); }
+    if (!real){ g.lineWidth = 1.2; g.strokeStyle = INK; g.strokeRect(X0, Y0, W, H); g.lineWidth = 2; }
+    const fg = real ? '#ddd' : '#333', t = this.tdiv >= 1000 ? this.tdiv / 1000 + ' s' : this.tdiv >= 1 ? this.tdiv + ' ms' : this.tdiv * 1000 + ' µs';
+    this.txt(g, `${t}/div`, 205, 18, 7, fg); this.txt(g, `${this.vdiv} V/div`, 205, 30, 7, fg); if (this.hold) this.txt(g, 'STOP', 205, 44, 7, real ? '#ff6b6b' : HI);
+    for (const [k, x] of [[0, 190], [1, 220]]){ dot(g, x, 70, 9, real ? '#555' : '#fff'); if (!real){ g.lineWidth = 1; g.strokeStyle = INK; g.beginPath(); g.arc(x, 70, 9, 0, 7); g.stroke(); g.lineWidth = 2; } }
+    this.txt(g, 'TIME', 190, 85, 5, fg); this.txt(g, 'VOLTS', 220, 85, 5, fg);
+    if (!PRINT && !TINY){ lcdTxt(g, i1 && 'CH1 ' + i1, X0 + 3, Y0 + 7, 6, real ? '#ffd54f' : '#c49000', 'left'); lcdTxt(g, i2 && 'CH2 ' + i2, X0 + 3, Y0 + 16, 6, real ? '#4dd0e1' : '#00838f', 'left'); }
+    for (const [n, x, c] of [['CH1', 60, '#ffd54f'], ['CH2', 100, '#4dd0e1'], ['GND', 140, '#111']]){ dot(g, x, 146, 7, '#b8b8b8'); dot(g, x, 146, 4, c); this.txt(g, n, x, 158, 5.5, fg); }
+  }
+  body(g){ g.beginPath(); g.rect(2, 2, 236, 162); g.fill(); g.stroke(); this.screen(g, false); }
+  real(g){ RR(g, 0, 0, 240, 164, 8); g.fillStyle = '#2f3338'; g.fill(); this.screen(g, true); this.txt(g, 'OSCILLOSCOPE', 205, 110, 5, '#99a'); }
+}
+for (const C of [FuncGen]) C.prototype.pinFree = true;
+Object.assign(CLASSES, {DMM:Multimeter, FGEN:FuncGen, SCOPE:Scope});
+Object.assign(NAMES, {DMM:'Digital multimeter', FGEN:'Function generator', SCOPE:'Oscilloscope (2 channels)'});
+
 class Wire { constructor(a, b, bends = []){ Object.assign(this, {id:PID++, a, b, bends}); } }   // ends are {pin} or a free point {x, y}
 const endOf = e => e.pin ? {x:e.pin.x, y:e.pin.y, dir:e.pin.dir, part:e.pin.part} : {x:e.x, y:e.y, dir:[0, 0]};
 const onSeg = (p, a, b) => (a.x === b.x && p.x === a.x && p.y >= Math.min(a.y, b.y) && p.y <= Math.max(a.y, b.y)) || (a.y === b.y && p.y === a.y && p.x >= Math.min(a.x, b.x) && p.x <= Math.max(a.x, b.x));
@@ -2838,7 +2951,7 @@ class Circuit {
   static from(d){
     const c = new Circuit();
     const list = (d.parts || []).map(s => CLASSES[s.t] || DIP[s.t] || OPS[s.t] ? s : null);
-    const made = list.map(s => { if (!s) return null; const p = c.add(Part.make(s.t, s.x, s.y)); Object.assign(p, {r:s.r || 0, label:s.l || ''}); if (s.on) p.on = 1; if (s.c) p.color = s.c; if (s.st) p.style = s.st; if (s.v) p.value = s.v; if (s.a) p.addr = s.a; if (s.mon) p.mon = s.mon; if (s.cv){ const {press, ...cv} = s.cv; Object.assign(p, cv); if (press !== undefined) p[p.t === 'JOY' ? 'pushed' : 'hpa'] = press; } if (s.V !== undefined) p.volts = s.V; if (s.off) p.on = 0; if (s.hz) p.hz = s.hz; if (s.k) p.key = s.k;
+    const made = list.map(s => { if (!s) return null; const p = c.add(Part.make(s.t, s.x, s.y)); Object.assign(p, {r:s.r || 0, label:s.l || ''}); if (s.on) p.on = 1; if (s.c) p.color = s.c; if (s.st) p.style = s.st; if (s.v) p.value = s.v; if (s.a) p.addr = s.a; if (s.mon) p.mon = s.mon; if (s.cv){ const {press, ...cv} = s.cv; Object.assign(p, cv); if (press !== undefined) p[p.t === 'JOY' ? 'pushed' : 'hpa'] = press; } if (s.V !== undefined) p.volts = s.V; if (s.off) p.on = 0; if (s.hz) p.hz = s.hz; if (s.k) p.key = s.k; if (s.ix) Object.assign(p, s.ix);
       if (p instanceof Board){ if (s.files) p.files = {...s.files}; if (typeof s.code === 'string') p.code = s.code; if (s.fw !== undefined) p.fw = typeof s.fw === 'string' ? {[p.main]:s.fw} : {...s.fw}; else if (s.files || s.code !== undefined) p.fw = {...p.files}; }
       return p; });
     const end = e => { if (!Array.isArray(e)) return {x:e.x, y:e.y}; const p = made[e[0]], pin = typeof e[1] === 'string' ? p?.P(e[1]) : p?.pins[e[1]]; return pin && {pin}; };
@@ -2849,7 +2962,7 @@ class Circuit {
 
 const $ = id => document.getElementById(id);
 const PREFIX = {SWITCH:'SW', SPDT:'SW', BUTTON:'SW', BAT:'BT', OSC:'OSC', RESISTOR:'R', DIODE:'D', LED:'LED', BUZZER:'BZ', MOTOR:'M', NPN:'Q', PNP:'Q', RELAY:'K', SEG7:'DS', MATRIX:'DS', LCDI2C:'LCD', UNO:'UNO', ESP32:'ESP', PBUZZER:'BZ', OLED:'OLED', PI5:'PI', MQ135:'GAS', MQ7:'GAS', PULSE:'HR', LINE:'LT', REED:'SW', NTC:'TH', FSR:'FS', UV:'UV', RC522:'RF', RTC:'RTC', BAT9:'BT', PSU:'PS', LCD2004:'LCD', TM1637:'DS', ST7735:'TFT', ILI9341:'TFT', SOUND:'MIC', FLAME:'FL', RAIN:'RN', TOUCH:'TP', TILT:'SW', HALL:'H', VIB:'VS', JOY:'JS', WATER:'WL', BMP280:'U', DS18B20:'TS', POT:'RV', LDR:'LDR', DHT11:'DHT', DHT22:'DHT', HCSR04:'US', PIR:'PIR', IR:'IR', SOIL:'SM', MQ2:'GAS', LM35:'TS'};
-Object.assign(PREFIX, {BB830:'BB', BB400:'BB', BB170:'BB', STRIP:'SB', SERVO:'M', STEPPER:'M', RGBLED:'LED', KEYPAD:'KP', NEOPIXEL:'LED', TRAFFIC:'TL', IRREMOTE:'IR', ENCODER:'ENC', TMP36:'TS', ADXL335:'U', TEMT6000:'LS', MQ3:'GAS', PH:'PH', TURB:'TB'});
+Object.assign(PREFIX, {DMM:'MM', FGEN:'FG', SCOPE:'OSC', BB830:'BB', BB400:'BB', BB170:'BB', STRIP:'SB', SERVO:'M', STEPPER:'M', RGBLED:'LED', KEYPAD:'KP', NEOPIXEL:'LED', TRAFFIC:'TL', IRREMOTE:'IR', ENCODER:'ENC', TMP36:'TS', ADXL335:'U', TEMT6000:'LS', MQ3:'GAS', PH:'PH', TURB:'TB'});
 function designator(t, used){
   if (t === 'VCC' || t === 'GND') return '';
   if (t === 'INPUT') return [...'ABCDEFGHIJKLMNOP'].find(l => !used.has(l)) || '';
@@ -3337,7 +3450,7 @@ const REAL = {AND:['74HC08 quad AND',4], OR:['74HC32 quad OR',4], NOT:['74HC04 h
   NTC:['KY-013 NTC thermistor module'], FSR:['FSR402 force sensor + 10 kΩ divider'], UV:['GUVA-S12SD UV sensor module'], HX711:['HX711 amplifier + load cell'],
   RC522:['RC522 RFID reader (3.3 V) + card/tag'], RTC:['DS3231 real-time clock module + CR2032 battery'], BMP280:['GY-BMP280 pressure/temperature module (3.3 V)'], DS18B20:['DS18B20 1-Wire temperature sensor + 4.7 kΩ resistor']};
 for (const t in DIP) REAL[t] = [`${t} ${DIP[t].d} (DIP-${DIP[t].n.length}) + 100 nF decoupling capacitor`];
-Object.assign(REAL, {BB830:['Full-size solderless breadboard, 830 tie points'], BB400:['Half-size solderless breadboard, 400 tie points'], BB170:['Mini solderless breadboard, 170 tie points'], STRIP:['Stripboard (Veroboard), 25 × 10 holes'], SERVO:['SG90 9 g micro servo (4.8–6 V)'], STEPPER:['28BYJ-48 5 V stepper motor + ULN2003 driver board'], RGBLED:['5 mm RGB LED, common cathode + 3 × 220 Ω resistors'],
+Object.assign(REAL, {DMM:['Digital multimeter + test leads'], FGEN:['Function generator (sine, square, triangle, sawtooth)'], SCOPE:['2-channel digital oscilloscope + probes'], BB830:['Full-size solderless breadboard, 830 tie points'], BB400:['Half-size solderless breadboard, 400 tie points'], BB170:['Mini solderless breadboard, 170 tie points'], STRIP:['Stripboard (Veroboard), 25 × 10 holes'], SERVO:['SG90 9 g micro servo (4.8–6 V)'], STEPPER:['28BYJ-48 5 V stepper motor + ULN2003 driver board'], RGBLED:['5 mm RGB LED, common cathode + 3 × 220 Ω resistors'],
   KEYPAD:['4×4 membrane matrix keypad'], NEOPIXEL:['WS2812B NeoPixel stick, 8 LEDs (5 V)'], TRAFFIC:['Traffic-light LED module (built-in resistors)'], IRREMOTE:['VS1838B IR receiver module + NEC remote (21 keys)'],
   ENCODER:['KY-040 rotary encoder module'], TMP36:['TMP36 analog temperature sensor (TO-92)'], ADXL335:['GY-61 ADXL335 3-axis analog accelerometer'], TEMT6000:['TEMT6000 ambient light sensor module'],
   MQ3:['MQ-3 alcohol sensor module'], PH:['PH-4502C pH sensor module + electrode'], TURB:['Analog turbidity sensor module']});
@@ -3413,6 +3526,8 @@ const EXAMPLES = {
     wires:[{a:[0,'Y'],b:{x:200,y:100}},{a:[1,'Y'],b:{x:220,y:160}},{a:[2,'A'],b:{x:90,y:160},bends:[[90,200]]},{a:[2,'Y'],b:{x:240,y:200}},{a:[3,'Y'],b:{x:260,y:280}},{a:[4,'A'],b:{x:90,y:280},bends:[[90,320]]},{a:[4,'Y'],b:{x:280,y:320}},{a:[5,'Y'],b:{x:300,y:400}},{a:[6,'A'],b:{x:90,y:400},bends:[[90,440]]},{a:[6,'Y'],b:{x:320,y:440}},{a:[7,'Y'],b:[17,'B']},{a:[17,'A'],b:{x:300,y:80},bends:[[450,80]]},{a:[8,'Y'],b:[18,'A']},{a:[9,'Y'],b:[18,'B'],bends:[[440,240],[440,200]]},{a:[10,'Y'],b:[19,'B']},{a:[11,'Y'],b:[20,'B']},{a:[12,'Y'],b:[21,'A']},{a:[13,'Y'],b:[21,'B'],bends:[[440,480],[440,440]]},{a:[14,'Y'],b:[23,'A']},{a:[15,'Y'],b:[23,'B'],bends:[[440,710],[440,670]]},{a:[19,'A'],b:{x:560,y:280}},{a:[20,'A'],b:{x:560,y:350}},{a:[20,'C'],b:{x:600,y:370}},{a:[22,'A'],b:{x:560,y:590}},{a:[22,'B'],b:{x:580,y:600}},{a:[22,'C'],b:{x:600,y:610}},{a:[17,'Y'],b:{x:560,y:110}},{a:{x:560,y:110},b:{x:560,y:590}},{a:{x:580,y:300},b:{x:580,y:600}},{a:{x:600,y:370},b:{x:600,y:420}},{a:{x:600,y:420},b:{x:600,y:610}},{a:[24,'COM2'],b:[25,'GND']},{a:[18,'Y'],b:[24,'b']},{a:[19,'Y'],b:[24,'a']},{a:[20,'Y'],b:[24,'f']},{a:[21,'Y'],b:[24,'g']},{a:[22,'Y'],b:[24,'d']},{a:[23,'Y'],b:[24,'e']},{a:[16,'Y'],b:[24,'c'],bends:[[890,770],[890,590],[850,590]]},{a:[7,'A'],b:{x:200,y:110}},{a:[7,'B'],b:{x:220,y:120}},{a:[7,'C'],b:{x:260,y:130}},{a:[8,'A'],b:{x:220,y:170}},{a:[8,'B'],b:{x:280,y:180}},{a:[8,'C'],b:{x:300,y:190}},{a:[9,'A'],b:{x:220,y:230}},{a:[9,'B'],b:{x:260,y:240}},{a:[9,'C'],b:{x:320,y:250}},{a:[10,'A'],b:{x:220,y:290}},{a:[10,'B'],b:{x:280,y:300}},{a:[10,'C'],b:{x:320,y:310}},{a:[11,'A'],b:{x:240,y:350}},{a:[11,'B'],b:{x:260,y:370}},{a:[12,'A'],b:{x:220,y:410}},{a:[12,'B'],b:{x:260,y:420}},{a:[12,'C'],b:{x:300,y:430}},{a:[13,'A'],b:{x:200,y:470}},{a:[13,'B'],b:{x:220,y:480}},{a:[13,'C'],b:{x:260,y:490}},{a:[14,'A'],b:{x:240,y:640}},{a:[14,'B'],b:{x:320,y:660}},{a:[15,'A'],b:{x:260,y:700}},{a:[15,'B'],b:{x:320,y:720}},{a:[16,'A'],b:{x:240,y:760}},{a:[16,'B'],b:{x:260,y:770}},{a:[16,'C'],b:{x:320,y:780}},{a:{x:200,y:100},b:{x:200,y:470}},{a:{x:220,y:120},b:{x:220,y:480}},{a:{x:240,y:200},b:{x:240,y:760}},{a:{x:260,y:130},b:{x:260,y:770}},{a:{x:280,y:180},b:{x:280,y:320}},{a:{x:300,y:80},b:{x:300,y:430}},{a:{x:320,y:250},b:{x:320,y:780}}]},
   "Arduino Uno: breadboard LED":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"// Blink an LED built on a breadboard.\n// Pin 8 -> resistor -> LED -> GND rail. Parts plugged into the same\n// numbered column (a-e or f-j) are connected; the rails run along the edges.\nconst LED_PIN = 8;\n\nvoid setup() {\n  pinMode(LED_PIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_PIN, HIGH);\n  delay(500);\n  digitalWrite(LED_PIN, LOW);\n  delay(500);\n}\n"},{t:'BB400',x:100,y:-120,l:'BB1'},{t:'RESISTOR',x:170,y:-70,l:'R1'},{t:'LED',x:230,y:-70,l:'LED1'}],
     wires:[{a:[0,'D8'],b:[1,'5e']},{a:[1,'17e'],b:[1,'B-14']},{a:[0,'GND'],b:[1,'B-6']}]},
+  "Instruments: generator, scope and meter":{parts:[{t:'FGEN',x:0,y:0,l:'FG1',ix:{hz:2}},{t:'DFF',x:260,y:150,l:'FF1'},{t:'SCOPE',x:420,y:-60,l:'OSC1',ix:{tdiv:200,vdiv:2}},{t:'DMM',x:240,y:-170,l:'MM1'}],
+    wires:[{a:[0,'OUT'],b:[1,'CLK']},{a:[1,"Q'"],b:[1,'D']},{a:[0,'OUT'],b:[2,'CH1']},{a:[1,'Q'],b:[2,'CH2']},{a:[0,'GND'],b:[2,'GND']},{a:[0,'OUT'],b:[3,'V']},{a:[0,'GND'],b:[3,'COM']}]},
   "Arduino Uno: servo sweep":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"#include <Servo.h>\n\nServo myServo;   // SG90: orange = signal, red = 5 V, brown = GND\n\nvoid setup() {\n  myServo.attach(9);          // signal wire on pin 9\n  Serial.begin(9600);\n}\n\nvoid loop() {\n  for (int angle = 0; angle <= 180; angle += 5) {\n    myServo.write(angle);     // 0 to 180 degrees\n    delay(30);\n  }\n  Serial.println(\"Reached 180 degrees\");\n  for (int angle = 180; angle >= 0; angle -= 5) {\n    myServo.write(angle);\n    delay(30);\n  }\n  Serial.println(\"Back to 0 degrees\");\n}\n"},{t:'SERVO',x:420,y:20,l:'M1'}],
     wires:[{a:[1,'SIG'],b:[0,'D9']},{a:[1,'GND'],b:[0,'GND']},{a:[1,'V+'],b:[0,'5V'],bends:[[460,380],[220,380]]}]},
   "Arduino Uno: 4\u00d74 keypad":{parts:[{t:'UNO',x:100,y:150,l:'UNO1',code:"#include <Keypad.h>\n\nconst byte ROWS = 4;\nconst byte COLS = 4;\nchar keys[ROWS][COLS] = {\n  {'1', '2', '3', 'A'},\n  {'4', '5', '6', 'B'},\n  {'7', '8', '9', 'C'},\n  {'*', '0', '#', 'D'}\n};\nbyte rowPins[ROWS] = {9, 8, 7, 6};   // R1 to R4\nbyte colPins[COLS] = {5, 4, 3, 2};   // C1 to C4\n\nKeypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);\nString code = \"\";\n\nvoid setup() {\n  Serial.begin(9600);\n  Serial.println(\"Type the code 1234 and press #\");\n}\n\nvoid loop() {\n  char key = keypad.getKey();\n  if (key) {\n    Serial.print(\"Key: \");\n    Serial.println(key);\n    if (key == '#') {\n      Serial.println(code == \"1234\" ? \"Unlocked!\" : \"Wrong code\");\n      code = \"\";\n    } else if (key == '*') {\n      code = \"\";\n      Serial.println(\"Cleared\");\n    } else {\n      code += key;\n    }\n  }\n}\n"},{t:'KEYPAD',x:430,y:-90,l:'KP1'}],
@@ -3435,8 +3550,9 @@ const EXGROUPS = [
   ['ESP32 examples', ['ESP32: button and LED', 'ESP32: PIR motion sensor', 'ESP32: potentiometer (analogRead)', 'ESP32: colour TFT display', 'ESP32: BMP280 weather sensor', 'ESP32: MPU-6050 tilt sensor', 'ESP32: NeoPixel rainbow']],
   ['Raspberry Pi 5 examples', ['Raspberry Pi 5: blink an LED', 'Raspberry Pi 5: button and LED']],
   ['Logic gate examples', ['Half adder (logic gates)', 'Full adder (logic block)', 'SR latch (NOR)', '3-bit counter (flip-flops)', '4-bit counter (flip-flops)', '8-bit counter (flip-flops)', '4-bit counter (CTR4)', '7-segment display (logic gates)', '74HC08 chip (real pinout)']],
-  ['Electronics examples', ['LED with switch and resistor', 'Transistor motor driver', 'Damage demo: LED with no resistor', 'Damage demo: 12 V on the 5V pin']]];
-const EXHINT = {'Arduino Uno: breadboard LED':'R1 and LED1 are plugged into the breadboard: holes in the same numbered column (a–e) are connected. Drag a part so its legs land on holes to plug it in.',
+  ['Electronics examples', ['Instruments: generator, scope and meter', 'LED with switch and resistor', 'Transistor motor driver', 'Damage demo: LED with no resistor', 'Damage demo: 12 V on the 5V pin']]];
+const EXHINT = {'Instruments: generator, scope and meter':'FG1 makes a 2 Hz square wave; the flip-flop halves it. The scope shows both (yellow CH1, cyan CH2) and the meter reads the voltage. Right-click FG1 to change the wave or frequency.',
+'Arduino Uno: breadboard LED':'R1 and LED1 are plugged into the breadboard: holes in the same numbered column (a–e) are connected. Drag a part so its legs land on holes to plug it in.',
 'Arduino Uno: servo sweep':'The servo sweeps from 0° to 180° and back. Try myServo.write(90) to centre it.',
   'Arduino Uno: stepper motor':'The Stepper library drives IN1–IN4 through the ULN2003; the four red LEDs show the coil pattern.',
   'Arduino Uno: 4×4 keypad':'Hold the mouse on a key to press it. Type 1234 then # to unlock.',
@@ -3515,6 +3631,23 @@ const ui = {
     if (pal){
       const sw = add('<span class="sw" role="group" aria-label="Colour"></span>');
       for (const [name, hex] of Object.entries(pal)){ const b = document.createElement('button'); b.title = name; b.style.background = hex; b.className = name === (p.color || p.defColor) ? 'on' : ''; b.onclick = () => { p.color = name; ed.save(); this.props(s); }; sw.append(b); }
+    }
+    if (p instanceof Multimeter) add(`<select aria-label="Meter mode">${['DC volts (V⎓)', 'AC volts (V~)', 'Resistance (Ω)', 'Continuity (beep)', 'Frequency (Hz)'].map((m, i) => `<option value="${i}"${i === p.mode ? ' selected' : ''}>${m}</option>`).join('')}</select>`, e => { p.mode = +e.target.value; ed.save(); }, 'onchange');
+    if (p instanceof FuncGen){
+      add(`<select aria-label="Waveform">${WAVES.map(w => `<option${w === p.wave ? ' selected' : ''}>${w}</option>`).join('')}</select>`, e => { p.wave = e.target.value; ed.save(); }, 'onchange');
+      const f = add(`<label class="sl">Freq <input type="number" min="0.1" max="1000000" step="any" value="${p.hz}" aria-label="Frequency in hertz" style="width:90px"> Hz</label>`).querySelector('input');
+      f.onchange = () => { const v = +f.value; if (v > 0){ p.hz = Math.min(1e6, v); ed.save(); } else f.value = p.hz; };
+      for (const [k, name, lo, hi, st, u] of [['vpp', 'Amplitude', 0, 10, .1, ' Vpp'], ['off', 'Offset', -5, 5, .1, ' V'], ['duty', 'Duty', 1, 99, 1, '%']]){
+        if (k === 'duty' && p.wave !== 'square') continue;
+        const l = add(`<label class="sl">${name} <input type="range" min="${lo}" max="${hi}" step="${st}" value="${p[k]}"><span>${p[k]}${u}</span></label>`), r = l.querySelector('input');
+        r.oninput = () => { p[k] = +r.value; l.lastChild.textContent = p[k] + u; ed.save(); };
+      }
+      add(`<button class="btn${p.on ? ' on' : ''}">Output ${p.on ? 'ON' : 'OFF'}</button>`, () => { p.on ^= 1; ed.save(); this.props(s); });
+    }
+    if (p instanceof Scope){
+      add(`<select aria-label="Time per division">${TDIV.map(v => `<option value="${v}"${v === p.tdiv ? ' selected' : ''}>${v >= 1000 ? v / 1000 + ' s' : v >= 1 ? v + ' ms' : v * 1000 + ' µs'}/div</option>`).join('')}</select>`, e => { p.tdiv = +e.target.value; ed.save(); }, 'onchange');
+      add(`<select aria-label="Volts per division">${VDIV.map(v => `<option value="${v}"${v === p.vdiv ? ' selected' : ''}>${v} V/div</option>`).join('')}</select>`, e => { p.vdiv = +e.target.value; ed.save(); }, 'onchange');
+      add(`<button class="btn${p.hold ? ' on' : ''}">${p.hold ? '▶ Run' : '■ Stop'}</button>`, () => { p.hold = !p.hold; this.props(s); });
     }
     if (p instanceof Button){
       const kb = add(`<button class="btn" title="Press this key on your keyboard to push the button">⌨ Key: ${p.key ? KEYNAME(p.key) : 'none'}</button>`, () => {
@@ -3712,6 +3845,7 @@ const TRAY = [
   ['Boards', ['UNO','ESP32','PI5']],
   ['Power', ['PSU','BAT','BAT9','VCC','GND']],
   ['Breadboards', ['BB830','BB400','BB170','STRIP']],
+  ['Instruments', ['DMM','FGEN','SCOPE']],
   ['Components', ['SWITCH','SPDT','BUTTON','KEYPAD','OSC','RESISTOR','DIODE','LED','RGBLED','TRAFFIC','BUZZER','PBUZZER','MOTOR','SERVO','STEPPER','NPN','PNP','RELAY']],
   ['Displays', ['LCDI2C','LCD2004','OLED','TM1637','ST7735','ILI9341','SEG7','MATRIX','NEOPIXEL']],
   ['Sensors', ['POT','ENCODER','LDR','TEMT6000','DHT11','DHT22','HCSR04','PIR','IR','SOIL','MQ2','MQ3','MQ135','MQ7','LM35','TMP36','NTC','SOUND','FLAME','RAIN','WATER','TOUCH','TILT','VIB','HALL','REED','LINE','FSR','UV','PULSE','JOY','PH','TURB']],
@@ -3724,7 +3858,7 @@ const TRAYN = {UNO:'Arduino Uno', ESP32:'ESP32', PI5:'Raspberry Pi', PSU:'Power 
   RAIN:'Rain', WATER:'Water level', TOUCH:'Touch', TILT:'Tilt', VIB:'Vibration', HALL:'Hall', REED:'Reed', LINE:'Line tracker', FSR:'Force', UV:'UV', PULSE:'Pulse', JOY:'Joystick',
   MPU6050:'MPU-6050', ACS712:'Current', HX711:'Load cell', RC522:'RFID', RTC:'Clock (RTC)', AND3:'AND ×3 in', OR3:'OR ×3 in', NAND3:'NAND ×3 in', NOR3:'NOR ×3 in',
   JKFF:'JK flip-flop', TFF:'T flip-flop', MUX2:'MUX 2:1', MUX4:'MUX 4:1', DEC24:'Decoder', CMP:'Comparator', CNT4:'Counter',
-  BB830:'Full 830', BB400:'Half 400', BB170:'Mini 170', STRIP:'Stripboard', SERVO:'Servo SG90', STEPPER:'Stepper motor', RGBLED:'RGB LED', KEYPAD:'Keypad 4×4', NEOPIXEL:'NeoPixel ×8', TRAFFIC:'Traffic light', IRREMOTE:'IR remote', ENCODER:'Rotary encoder',
+  DMM:'Multimeter', FGEN:'Function gen.', SCOPE:'Oscilloscope', BB830:'Full 830', BB400:'Half 400', BB170:'Mini 170', STRIP:'Stripboard', SERVO:'Servo SG90', STEPPER:'Stepper motor', RGBLED:'RGB LED', KEYPAD:'Keypad 4×4', NEOPIXEL:'NeoPixel ×8', TRAFFIC:'Traffic light', IRREMOTE:'IR remote', ENCODER:'Rotary encoder',
   TMP36:'TMP36 temp', ADXL335:'ADXL335 accel', TEMT6000:'Light TEMT6000', MQ3:'Alcohol MQ-3', PH:'pH sensor', TURB:'Turbidity'};
 const KW = {UNO:'arduino microcontroller mcu board atmega328', ESP32:'wifi bluetooth microcontroller mcu board', PI5:'raspberry pi python linux computer board gpiozero',
   PSU:'power supply bench voltage adjustable', BAT:'battery power cell', BAT9:'battery power', VCC:'power supply rail 5v positive', GND:'ground 0v negative',
@@ -3743,6 +3877,8 @@ const KW = {UNO:'arduino microcontroller mcu board atmega328', ESP32:'wifi bluet
   XOR:'logic gate exclusive', XNOR:'logic gate equivalence', BUF:'logic gate buffer', AND3:'logic gate', OR3:'logic gate', NAND3:'logic gate', NOR3:'logic gate', DFF:'flip-flop memory register latch logic',
   JKFF:'flip-flop memory logic', TFF:'flip-flop toggle logic', SRL:'latch memory logic', DLAT:'latch memory logic', MUX2:'multiplexer selector logic', MUX4:'multiplexer selector logic',
   DEC24:'decoder logic', HA:'adder sum carry logic', FA:'adder sum carry logic', CMP:'comparator logic', CNT4:'counter binary logic',
+  DMM:'multimeter voltmeter ohmmeter meter measure voltage resistance continuity frequency dmm test', FGEN:'function generator signal sine square triangle sawtooth wave frequency clock pwm test',
+  SCOPE:'oscilloscope scope cro waveform signal measure graph channel test',
   BB830:'breadboard solderless prototyping protoboard full size 830 tie points', BB400:'breadboard solderless prototyping protoboard half size 400 tie points',
   BB170:'breadboard solderless prototyping mini small 170 tie points', STRIP:'stripboard veroboard perfboard pcb prototyping copper strips solder',
   SERVO:'motor angle sg90 arm robot pwm actuator', STEPPER:'motor 28byj-48 uln2003 driver steps actuator', RGBLED:'colour color light diode pwm', KEYPAD:'keyboard membrane matrix password keys 4x4 input',
