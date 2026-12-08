@@ -1,6 +1,27 @@
-*
-!index.html
-!README.md
-!.gitignore
-!.github/
-!.github/**
+# Keys and passwords (server key, AWS keys)
+*.pem
+*.ppk
+*.key
+.env
+.env.*
+*credentials*
+.aws/
+
+# Windows, Mac and editor clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.tmp
+*.log
+
+# Personal and large files that don't belong on the website
+*.xlsx
+*.docx
+*.pdf
+*.zip
+*.mp4
+*.mov
+*.drawio
+index (*).html
